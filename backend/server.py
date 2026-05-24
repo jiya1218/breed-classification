@@ -187,15 +187,38 @@ def predict():
 
         img_file = request.files["image"]
         img_bytes = img_file.read()
-        print(f"Loaded image: {img_file.filename}, size: {len(img_bytes)} bytes")
+        
+        upload_dir = os.path.join(BASE_DIR, "uploads")
+        os.makedirs(upload_dir, exist_ok=True)
+        img_path = os.path.join(upload_dir, img_file.filename)
+        with open(img_path, "wb") as f:
+            f.write(img_bytes)
 
-        img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-        img_resized = img.resize((224, 224))
-        img_array = np.array(img_resized) / 255.0
+        # Use detector for validation
+        image, boxes, classes, human_detected = detect_dogs(img_path)
+        
+        if human_detected:
+            return jsonify({"error": "Invalid Image: Human detected in image. Please provide an image with only animals."}), 400
+            
+        if not boxes:
+            return jsonify({"error": "Invalid Image: No animals detected. Please upload a clear image of a dog or cattle."}), 400
 
-        b64_overlay, pred_id, confidence = compute_saliency(model, img_array)
+        # Process the first detected animal for the single predict endpoint
+        # (Though frontend usually uses predict-multi-with-heatmaps)
+        animal_type = classes[0]
+        crop = crop_dogs(image, [boxes[0]])[0]
+        
+        crop_rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+        crop_pil = Image.fromarray(crop_rgb)
+        crop_resized = crop_pil.resize((224, 224))
+        crop_array = np.array(crop_resized) / 255.0
 
-        breed_name = id2label.get(pred_id, f"Class {pred_id}")
+        if animal_type == "dog":
+            b64_overlay, pred_id, confidence = compute_saliency(model, crop_array)
+            breed_name = id2label.get(pred_id, f"Class {pred_id}")
+        else:
+            b64_overlay, breed_name, confidence = compute_saliency_with_model(cattle_model, crop_array, cattle_id2label)
+
         print(f"Prediction: {breed_name} ({confidence*100:.2f}%)")
 
         return jsonify({
@@ -234,23 +257,21 @@ def predict_multi():
             f.write(img_bytes)
 
         # ------------------------------------
-        # DETECT DOGS + COWS
+        # DETECT ENTITIES
         # ------------------------------------
         try:
-            image, boxes, classes = detect_dogs(img_path)
-            print(f"Detection results - Boxes: {len(boxes)}, Classes: {classes}")
+            image, boxes, classes, human_detected = detect_dogs(img_path)
+            print(f"Detection results - Boxes: {len(boxes)}, Classes: {classes}, Human: {human_detected}")
+            
+            if human_detected:
+                return jsonify({"error": "Invalid Image: Human presence detected. Please provide an image containing only animals."}), 400
+            
+            if not boxes:
+                return jsonify({"error": "Invalid Image: No animals detected. Please upload a clear image of a dog or cattle."}), 400
+
         except Exception as e:
             print("Detection Error (YOLO):", str(e))
-            # Fallback: Treat whole image as dog
-            image = cv2.imread(img_path)
-            if image is None: raise ValueError("Could not read image with OpenCV")
-            boxes = [(0, 0, image.shape[1], image.shape[0])]
-            classes = ["dog"]
-
-        if not boxes:
-            print("No animals detected by YOLO - using fallback")
-            boxes = [(0, 0, image.shape[1], image.shape[0])]
-            classes = ["dog"]
+            return jsonify({"error": f"Detection error: {str(e)}"}), 400
 
         # ------------------------------------
         # CROP ANIMALS
@@ -270,10 +291,10 @@ def predict_multi():
             try:
                 if animal_type == "dog":
                     breed, confidence = predict_breed(crop)
-                elif animal_type == "cow":
+                elif animal_type == "cattle":
                     breed, confidence = predict_cattle_breed(crop)
                 else:
-                    continue
+                    return jsonify({"error": f"Invalid Image: Detected a {animal_type}. BreedVision currently only supports Dogs and Cattle."}), 400
                 
                 print(f"Result {idx+1}: {breed} ({confidence}%)")
                 results.append({
@@ -321,23 +342,21 @@ def predict_multi_with_heatmaps():
             f.write(img_bytes)
 
         # ------------------------------------
-        # DETECT DOGS + CATTLE
+        # DETECT ENTITIES
         # ------------------------------------
         try:
-            image, boxes, classes = detect_dogs(img_path)
-            print(f"Detection results - Boxes: {len(boxes)}, Classes: {classes}")
+            image, boxes, classes, human_detected = detect_dogs(img_path)
+            print(f"Detection results - Boxes: {len(boxes)}, Classes: {classes}, Human: {human_detected}")
+
+            if human_detected:
+                return jsonify({"error": "Invalid Image: Human presence detected. Please provide an image containing only animals."}), 400
+
+            if not boxes:
+                return jsonify({"error": "Invalid Image: No animals detected. Please upload a clear image of a dog or cattle."}), 400
+
         except Exception as e:
             print("Detection Error (YOLO):", str(e))
-            # Fallback: Treat whole image as dog
-            image = cv2.imread(img_path)
-            if image is None: raise ValueError("Could not read image with OpenCV")
-            boxes = [(0, 0, image.shape[1], image.shape[0])]
-            classes = ["dog"]
-
-        if not boxes:
-            print("No animals detected by YOLO - using fallback")
-            boxes = [(0, 0, image.shape[1], image.shape[0])]
-            classes = ["dog"]
+            return jsonify({"error": f"Detection error: {str(e)}"}), 400
 
         # ------------------------------------
         # CROP ANIMALS
@@ -365,11 +384,11 @@ def predict_multi_with_heatmaps():
                 if animal_type == "dog":
                     breed, confidence = predict_breed(crop)
                     heatmap_b64, _, _ = compute_saliency_with_model(model, crop_array, id2label)
-                elif animal_type == "cow":
+                elif animal_type == "cattle":
                     breed, confidence = predict_cattle_breed(crop)
                     heatmap_b64, _, _ = compute_saliency_with_model(cattle_model, crop_array, cattle_id2label)
                 else:
-                    continue
+                    return jsonify({"error": f"Invalid Image: Detected a {animal_type}. Our AI is currently specialized for Dogs and Cattle only."}), 400
                 
                 # Encode raw crop as base64
                 buff_crop = io.BytesIO()
@@ -408,4 +427,4 @@ def predict_multi_with_heatmaps():
 # =====================================================
 if __name__ == "__main__":
 
-    app.run(host="0.0.0.0", port=5000)
+    app.run(host="0.0.0.0", port=5000, debug=True)

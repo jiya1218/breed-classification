@@ -21,6 +21,7 @@ const mainPreview = document.getElementById('mainPreview');
 const heatmapContainer = document.getElementById('heatmapContainer');
 const heatmapImage = document.getElementById('heatmapImage');
 const toggleHeatmapBtn = document.getElementById('toggleHeatmap');
+const downloadBtn = document.getElementById('downloadBtn');
 
 // Info Panel Elements
 const loadingState = document.getElementById('loadingState');
@@ -67,7 +68,7 @@ const BREED_DATABASE = {
   "jersey": { name: "Jersey Cattle", type: "cattle", temperament: "Docile, Curious, Productive", size: "Small-Medium (800-1200 lbs)", lifeSpan: "8-12 years", origin: "Channel Islands", description: "One of the oldest dairy breeds, Jerseys are known for their high butterfat milk and efficient feed conversion.", care: "Requires less space and feed than larger dairy breeds. They are heat tolerant but sensitive to cold weather." },
   "hereford": { name: "Hereford", type: "cattle", temperament: "Docile, Easy to Handle", size: "Large", lifeSpan: "10-15 years", origin: "England", description: "Famous for their red coats and white faces, Herefords are one of the most widely used beef breeds in the world.", care: "Extremely hardy and excellent at converting grass to muscle. Low maintenance and very adaptable to different climates." },
   "charolais": { name: "Charolais", type: "cattle", temperament: "Calm, Muscular", size: "Very Large", lifeSpan: "10-12 years", origin: "France", description: "A large, white-coated beef breed known for its rapid growth and heavy muscling. They are popular for crossbreeding.", care: "Requires quality nutrition to support their large frame and growth rate. Generally docile but their size requires proper handling facilities." },
-  "gir": { name: "Gir Cattle", type: "cattle", temperament: "Extremely Docile, Gentle", size: "Medium-Large", lifeSpan: "12-15 years", origin: "India", description: "Known for their rounded foreheads and long, pendulous ears. Gir cattle are highly heat-tolerant and excellent milk producers in tropical areas.", care: "Highly resistant to tropical diseases. They are very social animals and respond well to gentle handling." },
+  "gir": { name: "Gir Cattle", type: "cattle", temperament: "Extremely Docile, Gentle", size: "Medium-Large", lifeSpan: "12-14 years", origin: "India", description: "Known for their rounded foreheads and long, pendulous ears. Gir cattle are highly heat-tolerant and excellent milk producers in tropical areas.", care: "Highly resistant to tropical diseases. They are very social animals and respond well to gentle handling." },
   "sahiwal": { name: "Sahiwal", type: "cattle", temperament: "Docile, Heavy-Set", size: "Medium", lifeSpan: "12-15 years", origin: "Pakistan/India", description: "A premier dairy breed of the Zebu type. They are known for their high milk yield and resistance to heat and parasites.", care: "Needs access to fresh water and salt licks. They are hardy and can survive on moderate quality forage." }
 };
 
@@ -100,17 +101,23 @@ function formatName(raw) {
 }
 
 function findBreedInfo(name, type) {
-  const slug = name.toLowerCase().replace(/\s+/g, "_");
-  if (BREED_DATABASE[slug] && BREED_DATABASE[slug].type === type) return BREED_DATABASE[slug];
+  // Normalize type
+  const normalizedType = (type === 'cow' || type === 'cattle') ? 'cattle' : 'dog';
   
+  const slug = name.toLowerCase().replace(/\s+/g, "_");
+  
+  // Exact match with type check
+  if (BREED_DATABASE[slug] && BREED_DATABASE[slug].type === normalizedType) return BREED_DATABASE[slug];
+  
+  // Fuzzy match with type check
   for (let key in BREED_DATABASE) {
     if (slug.includes(key) || key.includes(slug)) {
-      if (BREED_DATABASE[key].type === type) return BREED_DATABASE[key];
+      if (BREED_DATABASE[key].type === normalizedType) return BREED_DATABASE[key];
     }
   }
   
   // Return Generic Fallback if nothing found
-  const fallback = GENERIC_INFO[type] || GENERIC_INFO.dog;
+  const fallback = GENERIC_INFO[normalizedType] || GENERIC_INFO.dog;
   return { ...fallback, name: name };
 }
 
@@ -181,6 +188,7 @@ analyzeBtn.addEventListener('click', async () => {
   heatmapContainer.style.display = 'none';
   toggleHeatmapBtn.classList.remove('active');
   toggleHeatmapBtn.querySelector('span').textContent = 'View Heatmap';
+  downloadBtn.style.display = 'none';
   detectedList.innerHTML = '';
 
   const reader = new FileReader();
@@ -197,7 +205,10 @@ analyzeBtn.addEventListener('click', async () => {
       body: formData
     });
 
-    if (!response.ok) throw new Error("Inference engine timed out or is offline.");
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.error || "Inference engine timed out or is offline.");
+    }
 
     const data = await response.json();
     allResults = data.results || [];
@@ -211,15 +222,40 @@ analyzeBtn.addEventListener('click', async () => {
     
     document.getElementById('dogCount').textContent = dogs;
     document.getElementById('cattleCount').textContent = cattle;
+    
+    document.getElementById('dogCountPill').style.display = dogs > 0 ? 'flex' : 'none';
+    document.getElementById('cattleCountPill').style.display = cattle > 0 ? 'flex' : 'none';
 
     renderResults(allResults);
     loadingState.style.display = 'none';
     dataState.style.display = 'block';
+    downloadBtn.style.display = 'flex';
 
   } catch (error) {
     loadingState.style.display = 'none';
     errorState.style.display = 'block';
     errorMessage.textContent = error.message;
+    
+    // Customize error state for validation failures
+    const errorIcon = errorState.querySelector('i');
+    const errorTitle = errorState.querySelector('h3');
+    
+    if (error.message.includes("Invalid Image")) {
+      errorIcon.className = 'fas fa-image-slash';
+      errorTitle.textContent = 'Validation Error';
+      
+      if (error.message.includes("Human detected")) {
+        errorMessage.innerHTML = `${error.message}<br><br><small style="color: var(--text-dim)">For accuracy and privacy, please upload images containing only animals.</small>`;
+      } else {
+        errorMessage.innerHTML = `${error.message}<br><br><small style="color: var(--text-dim)">Try using a clearer photo with better lighting and a more centered subject.</small>`;
+      }
+    } else {
+      errorIcon.className = 'fas fa-exclamation-triangle';
+      errorTitle.textContent = 'Analysis Failed';
+      errorMessage.textContent = error.message;
+    }
+    
+    downloadBtn.style.display = 'none';
   }
 });
 
@@ -228,13 +264,15 @@ function renderResults(results) {
   
   results.forEach((res, i) => {
     const breed = formatName(res.breed);
+    const isCattle = res.animal === 'cow' || res.animal === 'cattle';
     const card = document.createElement('div');
     card.className = `animal-card animate__animated animate__fadeInRight`;
     card.style.animationDelay = `${i * 0.1}s`;
+    
     card.innerHTML = `
-      <div class="card-icon"><i class="fas fa-${res.animal === 'dog' ? 'dog' : 'cow'}"></i></div>
+      <div class="card-icon"><i class="fas fa-${isCattle ? 'cow' : 'dog'}"></i></div>
       <div class="card-info">
-        <div class="type">${res.animal === 'dog' ? 'DOG' : 'CATTLE'} Entity #${i+1}</div>
+        <div class="type">${isCattle ? 'CATTLE' : 'DOG'} Entity #${i+1}</div>
         <h4>${breed}</h4>
       </div>
       <div class="confidence-badge">${Math.round(res.confidence)}% Conf.</div>
@@ -298,4 +336,42 @@ toggleHeatmapBtn.addEventListener('click', () => {
     toggleHeatmapBtn.classList.add('active');
     toggleHeatmapBtn.querySelector('span').textContent = 'Hide Heatmap';
   }
+});
+
+// ========== DOWNLOAD LOGIC ==========
+downloadBtn.addEventListener('click', () => {
+  if (allResults.length === 0) return;
+
+  let report = `BREEDVISION AI - ANALYSIS REPORT\n`;
+  report += `=================================\n`;
+  report += `Date: ${new Date().toLocaleString()}\n`;
+  report += `Total Entities Detected: ${allResults.length}\n\n`;
+
+  allResults.forEach((res, i) => {
+    const breedName = formatName(res.breed);
+    const info = findBreedInfo(breedName, res.animal);
+    
+    report += `ENTITY #${i + 1} [${res.animal.toUpperCase()}]\n`;
+    report += `---------------------------------\n`;
+    report += `Predicted Breed: ${breedName}\n`;
+    report += `Confidence: ${Math.round(res.confidence)}%\n`;
+    report += `Temperament: ${info.temperament}\n`;
+    report += `Typical Size: ${info.size}\n`;
+    report += `Life Span: ${info.lifeSpan}\n`;
+    report += `Description: ${info.description}\n`;
+    report += `Care Guidance: ${info.care}\n\n`;
+  });
+
+  report += `=================================\n`;
+  report += `Generated by BreedVision AI Intelligence Lab\n`;
+
+  const blob = new Blob([report], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `breedvision_report_${Date.now()}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 });
